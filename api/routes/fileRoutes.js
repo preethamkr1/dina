@@ -7,26 +7,29 @@ const os = require('os');
 const mime = require('mime-types');
 const ptp = require('pdf-to-printer');
 const muhammara = require('muhammara');
+const mongoose = require('mongoose');
 const shopRoutes = require('./shopRoutes');
 
 const router = express.Router();
-
-const uploadDir = process.env.VERCEL 
-  ? path.join('/tmp', 'uploads') 
-  : path.join(__dirname, '..', 'uploads');
-if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
 
 const fileStore = {};
 
 const storage = multer.memoryStorage();
 const upload = multer({ storage });
 
+const getBucket = () => {
+  const db = mongoose.connection.db;
+  return new mongoose.mongo.GridFSBucket(db, { bucketName: 'standardPrints' });
+};
+
 const writeToFileSystem = (filename, buffer) => {
   return new Promise((resolve, reject) => {
     try {
-      const filePath = path.join(uploadDir, filename);
-      fs.writeFileSync(filePath, buffer);
-      resolve(filename);
+      const bucket = getBucket();
+      const uploadStream = bucket.openUploadStream(filename);
+      uploadStream.end(buffer);
+      uploadStream.on('finish', () => resolve(uploadStream.id));
+      uploadStream.on('error', reject);
     } catch (e) {
       reject(e);
     }
@@ -36,9 +39,12 @@ const writeToFileSystem = (filename, buffer) => {
 const readFromFileSystem = (fileId) => {
   return new Promise((resolve, reject) => {
     try {
-      const filePath = path.join(uploadDir, fileId);
-      const buffer = fs.readFileSync(filePath);
-      resolve(buffer);
+      const bucket = getBucket();
+      const downloadStream = bucket.openDownloadStream(new mongoose.Types.ObjectId(fileId));
+      const chunks = [];
+      downloadStream.on('data', (chunk) => chunks.push(chunk));
+      downloadStream.on('error', reject);
+      downloadStream.on('end', () => resolve(Buffer.concat(chunks)));
     } catch (e) {
       reject(e);
     }
@@ -46,15 +52,13 @@ const readFromFileSystem = (fileId) => {
 };
 
 const deleteFromFileSystem = (fileId) => {
-  return new Promise((resolve, reject) => {
+  return new Promise(async (resolve, reject) => {
     try {
-      const filePath = path.join(uploadDir, fileId);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
+      const bucket = getBucket();
+      await bucket.delete(new mongoose.Types.ObjectId(fileId));
       resolve();
     } catch (e) {
-      reject(e);
+      resolve();
     }
   });
 };
